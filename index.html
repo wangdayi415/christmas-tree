@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8" />
+<title>Gesture Christmas Tree</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+<!-- Three.js -->
+<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+<script src="https://unpkg.com/three@0.160.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://unpkg.com/three@0.160.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://unpkg.com/three@0.160.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+<!-- MediaPipe Hands -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<style>
+html,body{
+  margin:0;
+  overflow:hidden;
+  background:#0a120d;
+  font-family:system-ui;
+}
+canvas{display:block}
+
+#ui{
+  position:fixed;
+  top:20px;
+  left:20px;
+  z-index:10;
+  color:#d6c08b;
+}
+input[type=file]{
+  background:#123;
+  color:#d6c08b;
+  padding:6px;
+}
+#hint{
+  margin-top:10px;
+  font-size:12px;
+  opacity:.8;
+}
+</style>
+</head>
+
+<body>
+<div id="ui">
+  <input type="file" id="upload" multiple accept="image/*">
+  <div id="hint">
+    ✋ 五指张开：散开<br>
+    ✊ 握拳：合拢<br>
+    🤏 抓：放大照片<br>
+    🔄 旋转手：旋转视角
+  </div>
+</div>
+
+<video id="video" style="display:none"></video>
+
+<script>
+/* =====================================================
+  基础 Three.js 场景
+===================================================== */
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x0a120d, 10, 80);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 200);
+camera.position.set(0,8,22);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(devicePixelRatio);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+/* 光照（电影感） */
+scene.add(new THREE.AmbientLight(0x335533,0.6));
+const keyLight = new THREE.DirectionalLight(0xffddaa,2);
+keyLight.position.set(10,20,10);
+scene.add(keyLight);
+
+/* =====================================================
+  后期辉光
+===================================================== */
+const composer = new THREE.EffectComposer(renderer);
+composer.addPass(new THREE.RenderPass(scene,camera));
+composer.addPass(new THREE.UnrealBloomPass(
+  new THREE.Vector2(innerWidth,innerHeight),
+  1.2, 0.6, 0.15
+));
+
+/* =====================================================
+  圣诞树数据
+===================================================== */
+const treeGroup = new THREE.Group();
+scene.add(treeGroup);
+
+const GOLD = 0xd4af37;
+const GREEN = 0x1f3d2b;
+const RED = 0x9b1c1c;
+
+/* 球体 */
+const balls=[];
+for(let i=0;i<80;i++){
+  const m = new THREE.Mesh(
+    new THREE.SphereGeometry(0.25,16,16),
+    new THREE.MeshStandardMaterial({color: GOLD, metalness:1, roughness:0.2})
+  );
+  treeGroup.add(m);
+  balls.push(m);
+}
+
+/* 糖果棍 */
+const canes=[];
+for(let i=0;i<30;i++){
+  const m = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.08,0.08,1.2,12),
+    new THREE.MeshStandardMaterial({color: RED})
+  );
+  treeGroup.add(m);
+  canes.push(m);
+}
+
+/* =====================================================
+  照片云
+===================================================== */
+const photoGroup = new THREE.Group();
+scene.add(photoGroup);
+let photos=[];
+
+document.getElementById('upload').onchange=e=>{
+  [...e.target.files].forEach(f=>{
+    const tex = new THREE.TextureLoader().load(URL.createObjectURL(f));
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.5,1.5),
+      new THREE.MeshBasicMaterial({map:tex})
+    );
+    photoGroup.add(mesh);
+    photos.push(mesh);
+  });
+}
+
+/* =====================================================
+  状态机
+===================================================== */
+const STATE={
+  COLLAPSED:0,
+  SCATTER:1,
+  PHOTO:2
+};
+let currentState = STATE.COLLAPSED;
+let activePhoto=null;
+
+/* =====================================================
+  布局函数
+===================================================== */
+function layoutCollapsed(){
+  treeGroup.children.forEach((m,i)=>{
+    const t=i/treeGroup.children.length;
+    const h = 8*t;
+    const r = (1-t)*3*Math.random();
+    m.position.set(
+      Math.cos(i)*r,
+      h,
+      Math.sin(i)*r
+    );
+  });
+  photoGroup.children.forEach(p=>{
+    p.position.set(0,4,0);
+    p.scale.set(0.001,0.001,0.001);
+  });
+}
+
+function layoutScatter(){
+  treeGroup.children.forEach(m=>{
+    m.position.set(
+      (Math.random()-0.5)*20,
+      (Math.random())*12,
+      (Math.random()-0.5)*20
+    );
+  });
+  photoGroup.children.forEach(p=>{
+    p.position.set(
+      (Math.random()-0.5)*16,
+      (Math.random())*10,
+      (Math.random()-0.5)*16
+    );
+    p.scale.set(1,1,1);
+  });
+}
+
+/* =====================================================
+  手势识别（简化但可用）
+===================================================== */
+let handOpen=false, handClosed=false, grab=false;
+let lastX=0;
+
+const hands = new Hands({
+  locateFile: f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+hands.setOptions({
+  maxNumHands:1,
+  modelComplexity:1,
+  minDetectionConfidence:.7,
+  minTrackingConfidence:.7
+});
+hands.onResults(res=>{
+  if(!res.multiHandLandmarks) return;
+  const lm=res.multiHandLandmarks[0];
+  const thumb=lm[4], index=lm[8], palm=lm[0];
+
+  const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+
+  handOpen = dist(lm[8],palm)>0.25 && dist(lm[12],palm)>0.25;
+  handClosed = dist(lm[8],palm)<0.12;
+  grab = dist(thumb,index)<0.05;
+
+  if(currentState===STATE.SCATTER){
+    const dx = lm[0].x-lastX;
+    camera.rotation.y -= dx*3;
+    lastX = lm[0].x;
+  }
+});
+
+/* 摄像头 */
+const cam = new Camera(document.getElementById('video'),{
+  onFrame: async()=>hands.send({image:video}),
+  width:640,height:480
+});
+cam.start();
+
+/* =====================================================
+  状态切换逻辑
+===================================================== */
+function updateState(){
+  if(handClosed && currentState!==STATE.COLLAPSED){
+    currentState=STATE.COLLAPSED;
+    layoutCollapsed();
+  }
+  if(handOpen && currentState===STATE.COLLAPSED){
+    currentState=STATE.SCATTER;
+    layoutScatter();
+  }
+  if(grab && currentState===STATE.SCATTER && photos.length){
+    currentState=STATE.PHOTO;
+    activePhoto=photos[Math.floor(Math.random()*photos.length)];
+    activePhoto.position.set(0,6,5);
+    activePhoto.scale.set(3,3,3);
+  }
+}
+
+/* =====================================================
+  动画循环
+===================================================== */
+function animate(){
+  requestAnimationFrame(animate);
+  updateState();
+  treeGroup.rotation.y+=0.001;
+  composer.render();
+}
+layoutCollapsed();
+animate();
+
+window.onresize=()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+  composer.setSize(innerWidth,innerHeight);
+};
+</script>
+</body>
+</html>
